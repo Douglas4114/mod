@@ -142,7 +142,7 @@ jobs:
       - name: Compilar
         shell: cmd
         run: |
-          cmake -S mod -B build -G Ninja -DDUSK_DIR="%CD%/dusklight"
+          cmake -S mod -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDUSK_DIR="%CD%/dusklight"
           cmake --build build
 
       - uses: actions/upload-artifact@v4
