@@ -1,0 +1,152 @@
+name: Compilar mod
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - name: Criar os arquivos do mod
+        shell: bash
+        run: |
+          mkdir -p mod/src mod/res
+          cat > mod/CMakeLists.txt <<'FIM'
+          cmake_minimum_required(VERSION 3.25)
+          project(trocar_item_r1l1 CXX)
+          set(CMAKE_CXX_STANDARD 23)
+
+          if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+              set(DUSK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/dusklight" CACHE PATH "Path to dusk source root")
+              option(DUSK_MOD_USE_FULL_TREE "Use full build instead of the minimal mod SDK" OFF)
+              set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+              if (DUSK_MOD_USE_FULL_TREE)
+                  add_subdirectory("${DUSK_DIR}" dusk EXCLUDE_FROM_ALL)
+              else ()
+                  add_subdirectory("${DUSK_DIR}/sdk" dusk-sdk EXCLUDE_FROM_ALL)
+              endif ()
+          endif ()
+
+          add_mod(trocar_item_r1l1
+              FEATURES game
+              SOURCES  src/mod.cpp
+              MOD_JSON mod.json
+              RES_DIR  res
+          )
+          FIM
+          mkdir -p mod/src mod/res
+          cat > mod/mod.json <<'FIM'
+          {
+            "id": "com.exemplo.trocar_item_r1l1",
+            "name": "Trocar item com R1/L1",
+            "version": "0.1.0",
+            "author": "Voce",
+            "description": "R1 passa para o proximo item no botao X, L1 volta."
+          }
+          FIM
+          mkdir -p mod/src mod/res
+          cat > mod/src/mod.cpp <<'FIM'
+          // R1 = proximo item no botao X, L1 = item anterior.
+          #include "mods/service.hpp"
+          #include "mods/svc/log.h"
+
+          #include "d/d_com_inf_game.h"
+          #include <dolphin/pad.h>
+
+          DEFINE_MOD();
+          IMPORT_SERVICE(LogService, svc_log);
+
+          namespace {
+          // Numeracao dos botoes no SDL3
+          constexpr s32 kL1 = 9;
+          constexpr s32 kR1 = 10;
+          constexpr int kSlots = 24;  // posicoes da roda de itens
+
+          s32 sAnterior = -1;
+
+          void trocarItem(int direcao) {
+              // Monta a lista na mesma ordem da roda, pulando vazios e o item que esta no Y
+              u8 lista[kSlots];
+              int total = 0;
+              const u8 slotY = dComIfGs_getSelectItemIndex(SELECT_ITEM_Y);
+              for (int i = 0; i < kSlots; i++) {
+                  const u8 slot = dComIfGs_getLineUpItem(i);
+                  if (slot == 0xFF || slot == slotY || dComIfGs_getItem(slot, false) == dItemNo_NONE_e) {
+                      continue;
+                  }
+                  lista[total++] = slot;
+              }
+              if (total == 0) {
+                  return;
+              }
+
+              const u8 slotX = dComIfGs_getSelectItemIndex(SELECT_ITEM_X);
+              int atual = -1;
+              for (int i = 0; i < total; i++) {
+                  if (lista[i] == slotX) {
+                      atual = i;
+                  }
+              }
+              int novo;
+              if (atual < 0) {
+                  novo = direcao > 0 ? 0 : total - 1;
+              } else {
+                  novo = (atual + direcao + total) % total;
+              }
+
+              dComIfGs_setMixItemIndex(SELECT_ITEM_X, 0xFF);  // desfaz combinacao (ex.: bomba + arco)
+              dComIfGs_setSelectItemIndex(SELECT_ITEM_X, lista[novo]);
+          }
+          }  // namespace
+
+          extern "C" {
+
+          MOD_EXPORT ModResult mod_initialize(ModError*) {
+              svc_log->info(mod_ctx, "trocar_item_r1l1 carregado");
+              return MOD_OK;
+          }
+
+          MOD_EXPORT ModResult mod_update(ModError*) {
+              const s32 botao = PADGetNativeButtonPressed(PAD_CHAN0);
+              const bool novoAperto = botao != sAnterior;
+              sAnterior = botao;
+
+              // So durante o jogo: nada no titulo, pausa ou cena
+              if (!novoAperto || dComIfGp_getPlayer(0) == nullptr || dComIfGp_isPauseFlag() ||
+                  dComIfGp_event_runCheck()) {
+                  return MOD_OK;
+              }
+
+              if (botao == kR1) {
+                  trocarItem(1);
+              } else if (botao == kL1) {
+                  trocarItem(-1);
+              }
+              return MOD_OK;
+          }
+
+          MOD_EXPORT ModResult mod_shutdown(ModError*) {
+              return MOD_OK;
+          }
+          }
+          FIM
+
+      - name: Baixar o Dusklight
+        shell: bash
+        run: |
+          git clone --depth 1 --branch v2.0.4 https://github.com/TwilitRealm/dusklight
+          git -C dusklight submodule update --init --depth 1 extern/aurora
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Compilar
+        shell: cmd
+        run: |
+          cmake -S mod -B build -G Ninja -DDUSK_DIR="%CD%/dusklight"
+          cmake --build build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mod-dusklight
+          path: build/mods/*.dusk
+          if-no-files-found: error
